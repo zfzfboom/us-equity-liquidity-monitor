@@ -13,9 +13,7 @@ from datetime import datetime, timezone
 try:
   r = json.load(sys.stdin)["chart"]["result"][0]
   ts = r["timestamp"][-1]
-  # Yahoo timestamp is Unix seconds (UTC)
   dt = datetime.fromtimestamp(ts, tz=timezone.utc)
-  # 美东日期（考虑夏令时用固定偏移近似，足够用于标签）
   print(dt.strftime("%Y-%m-%d"))
 except Exception:
   print("unknown")
@@ -138,15 +136,24 @@ SPX_CALL=$(echo "$SG" | python3 -c 'import sys,json; v=json.load(sys.stdin).get(
 SPX_PUT=$(echo "$SG" | python3 -c 'import sys,json; v=json.load(sys.stdin).get("put_wall"); print(f"{v:.0f}" if isinstance(v,(int,float)) else "N/A")' 2>/dev/null || echo N/A)
 SPX_NET=$(echo "$SG" | python3 -c 'import sys,json; v=json.load(sys.stdin).get("net_gex_dollars"); print(f"{v/1e9:.1f}" if isinstance(v,(int,float)) else "N/A")' 2>/dev/null || echo N/A)
 
+# 量级提示
+GEX_NOTE=""
+if [[ "$SPX_NET" =~ ^-?[0-9] ]]; then
+  ABS_GEX=$(python3 -c "print(abs(float('$SPX_NET')))" 2>/dev/null || echo 0)
+  if python3 -c "exit(0 if float('$ABS_GEX') > 40 else 1)" 2>/dev/null; then
+    GEX_NOTE="（绝对值较大，可能含更远期期权）"
+  fi
+fi
+
 DAILY_FILE="daily/${TODAY}.md"
 HAS_DAILY=0
 [ -f "$DAILY_FILE" ] && HAS_DAILY=1
 
-echo "DATA_DATE=$TODAY VIX=$VIX SKEW=$SKEW TERM=$TERM LIQ=$LIQ_STATUS RANGE=$RANGE_BPS SPX=$SPX"
+echo "DATA_DATE=$TODAY VIX=$VIX SKEW=$SKEW TERM=$TERM LIQ=$LIQ_STATUS RANGE=$RANGE_BPS SPX=$SPX NET_GEX=$SPX_NET"
 
 cat > /tmp/msg.txt << EOF
 📊 *美股流动性每日观测*
-📅 ${TODAY}
+📅 ${TODAY}（美东收盘）
 
 *市场快照*
 • SPX：${SPX}
@@ -159,7 +166,7 @@ cat > /tmp/msg.txt << EOF
 • VIX3M（3个月）：${VIX3M}
 • 结构状态：*${TERM}*
 
-*Skew（自动）*
+*Skew*
 • CBOE SKEW：${SKEW}  (${SKEW_CHG_FMT})
 • 状态：*${SKEW_STATUS}*
 
@@ -170,15 +177,17 @@ cat > /tmp/msg.txt << EOF
 • 流动性状态：*${LIQ_STATUS}*
 • 说明：非L2真盘口，用波幅相对中位数代理价差/冲击
 
-*GEX 结构（自动）*
+*GEX 结构（全期限口径）*
 • SPX Regime：*${SPX_REGIME}*
-• Net GEX：${SPX_NET} Bn
+• Net GEX：${SPX_NET} Bn${GEX_NOTE}
 • Zero Gamma Flip：${SPX_FLIP}
 • Call Wall：${SPX_CALL}
 • Put Wall：${SPX_PUT}
 
 • SPY Regime：${REGIME} (GEX ${TOTAL_GEX})
 • SPY Call/Put Wall：${CALL_WALL} / ${PUT_WALL}
+
+数据源：Yahoo Finance + dhawalc/spx-gamma-levels（全期限） + algoxflow (SPY)
 EOF
 
 if [ "$HAS_DAILY" = "1" ]; then
