@@ -129,19 +129,86 @@ TOTAL_GEX=$(echo "$GEX" | python3 -c 'import sys,json; print(json.load(sys.stdin
 CALL_WALL=$(echo "$GEX" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("callWall","N/A"))' 2>/dev/null || echo N/A)
 PUT_WALL=$(echo "$GEX" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("putWall","N/A"))' 2>/dev/null || echo N/A)
 
-SG=$(curl -s --max-time 10 'https://raw.githubusercontent.com/dhawalc/spx-gamma-levels/main/data/latest.json')
-SPX_REGIME=$(echo "$SG" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("gamma_regime","N/A"))' 2>/dev/null || echo N/A)
-SPX_FLIP=$(echo "$SG" | python3 -c 'import sys,json; v=json.load(sys.stdin).get("zero_gamma_flip"); print(f"{v:.0f}" if isinstance(v,(int,float)) else "N/A")' 2>/dev/null || echo N/A)
-SPX_CALL=$(echo "$SG" | python3 -c 'import sys,json; v=json.load(sys.stdin).get("call_wall"); print(f"{v:.0f}" if isinstance(v,(int,float)) else "N/A")' 2>/dev/null || echo N/A)
-SPX_PUT=$(echo "$SG" | python3 -c 'import sys,json; v=json.load(sys.stdin).get("put_wall"); print(f"{v:.0f}" if isinstance(v,(int,float)) else "N/A")' 2>/dev/null || echo N/A)
-SPX_NET=$(echo "$SG" | python3 -c 'import sys,json; v=json.load(sys.stdin).get("net_gex_dollars"); print(f"{v/1e9:.1f}" if isinstance(v,(int,float)) else "N/A")' 2>/dev/null || echo N/A)
+# ========== SPX GEX: 主源 SquawkFlow，fallback dhawalc ==========
+# SquawkFlow gex.md 目前仍每日更新；dhawalc/latest.json 自 2026-11-23 后停更
+
+SPX_REGIME='N/A'
+SPX_NET='N/A'
+SPX_FLIP='N/A'
+SPX_CALL='N/A'
+SPX_PUT='N/A'
+GEX_SOURCE='N/A'
+GEX_DATE='N/A'
+GEX_NOTE=''
+
+# 1) 优先解析 SquawkFlow
+SF=$(curl -s --max-time 12 -H "User-Agent: $UA" 'https://squawkflow.com/gex.md')
+if [ -n "$SF" ]; then
+  eval $(echo "$SF" | python3 -c '
+import sys, re
+text = sys.stdin.read()
+
+def grab(pattern, default="N/A"):
+    m = re.search(pattern, text, re.I)
+    return m.group(1).strip() if m else default
+
+as_of = grab(r"As of:\s*([0-9]{4}-[0-9]{2}-[0-9]{2})")
+net = grab(r"\*\*Net GEX:\*\*\s*\$?(-?[0-9.]+)B")
+if net == "N/A":
+    net = grab(r"net GEX is \$?(-?[0-9.]+)B")
+flip = grab(r"\*\*Zero-gamma flip:\*\*\s*([0-9,]+)")
+call = grab(r"\*\*Call wall:\*\*\s*([0-9,]+)")
+put  = grab(r"\*\*Put wall:\*\*\s*([0-9,]+)")
+
+# clean commas
+flip = flip.replace(",","") if flip != "N/A" else flip
+call = call.replace(",","") if call != "N/A" else call
+put  = put.replace(",","")  if put  != "N/A" else put
+
+regime = "negative" if (net != "N/A" and float(net) < 0) else ("positive" if net != "N/A" else "N/A")
+
+print(f"SPX_REGIME={regime}")
+print(f"SPX_NET={net}")
+print(f"SPX_FLIP={flip}")
+print(f"SPX_CALL={call}")
+print(f"SPX_PUT={put}")
+print(f"GEX_DATE={as_of}")
+print(f"GEX_SOURCE=SquawkFlow")
+' 2>/dev/null)
+fi
+
+# 2) 如果 SquawkFlow 失败，再试 dhawalc
+if [ "$SPX_NET" = "N/A" ] || [ -z "$SPX_NET" ]; then
+  SG=$(curl -s --max-time 10 'https://raw.githubusercontent.com/dhawalc/spx-gamma-levels/main/data/latest.json')
+  SPX_REGIME=$(echo "$SG" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("gamma_regime","N/A"))' 2>/dev/null || echo N/A)
+  SPX_FLIP=$(echo "$SG" | python3 -c 'import sys,json; v=json.load(sys.stdin).get("zero_gamma_flip"); print(f"{v:.0f}" if isinstance(v,(int,float)) else "N/A")' 2>/dev/null || echo N/A)
+  SPX_CALL=$(echo "$SG" | python3 -c 'import sys,json; v=json.load(sys.stdin).get("call_wall"); print(f"{v:.0f}" if isinstance(v,(int,float)) else "N/A")' 2>/dev/null || echo N/A)
+  SPX_PUT=$(echo "$SG" | python3 -c 'import sys,json; v=json.load(sys.stdin).get("put_wall"); print(f"{v:.0f}" if isinstance(v,(int,float)) else "N/A")' 2>/dev/null || echo N/A)
+  SPX_NET=$(echo "$SG" | python3 -c 'import sys,json; v=json.load(sys.stdin).get("net_gex_dollars"); print(f"{v/1e9:.1f}" if isinstance(v,(int,float)) else "N/A")' 2>/dev/null || echo N/A)
+  GEX_DATE=$(echo "$SG" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("date","N/A"))' 2>/dev/null || echo N/A)
+  GEX_SOURCE="dhawalc (fallback)"
+fi
+
+# 3) 过期检测：数据日期与 TODAY 相差超过 3 天就提示
+if [[ "$GEX_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+  DAYS_DIFF=$(python3 -c "
+from datetime import datetime
+try:
+  d1 = datetime.strptime('$GEX_DATE', '%Y-%m-%d')
+  d2 = datetime.strptime('$TODAY', '%Y-%m-%d')
+  print(abs((d2-d1).days))
+except: print(99)
+" 2>/dev/null || echo 99)
+  if [ "$DAYS_DIFF" -gt 3 ]; then
+    GEX_NOTE=" ⚠️数据已过期($GEX_DATE)"
+  fi
+fi
 
 # 量级提示
-GEX_NOTE=""
 if [[ "$SPX_NET" =~ ^-?[0-9] ]]; then
   ABS_GEX=$(python3 -c "print(abs(float('$SPX_NET')))" 2>/dev/null || echo 0)
   if python3 -c "exit(0 if float('$ABS_GEX') > 40 else 1)" 2>/dev/null; then
-    GEX_NOTE="（绝对值较大，可能含更远期期权）"
+    GEX_NOTE="${GEX_NOTE}（绝对值较大，可能含更远期期权）"
   fi
 fi
 
@@ -149,7 +216,7 @@ DAILY_FILE="daily/${TODAY}.md"
 HAS_DAILY=0
 [ -f "$DAILY_FILE" ] && HAS_DAILY=1
 
-echo "DATA_DATE=$TODAY VIX=$VIX SKEW=$SKEW TERM=$TERM LIQ=$LIQ_STATUS RANGE=$RANGE_BPS SPX=$SPX NET_GEX=$SPX_NET"
+echo "DATA_DATE=$TODAY VIX=$VIX SKEW=$SKEW TERM=$TERM LIQ=$LIQ_STATUS RANGE=$RANGE_BPS SPX=$SPX NET_GEX=$SPX_NET SOURCE=$GEX_SOURCE DATE=$GEX_DATE"
 
 cat > /tmp/msg.txt << EOF
 📊 *美股流动性每日观测*
@@ -183,11 +250,12 @@ cat > /tmp/msg.txt << EOF
 • Zero Gamma Flip：${SPX_FLIP}
 • Call Wall：${SPX_CALL}
 • Put Wall：${SPX_PUT}
+• 数据日期：${GEX_DATE}（来源：${GEX_SOURCE}）
 
 • SPY Regime：${REGIME} (GEX ${TOTAL_GEX})
 • SPY Call/Put Wall：${CALL_WALL} / ${PUT_WALL}
 
-数据源：Yahoo Finance + dhawalc/spx-gamma-levels（全期限） + algoxflow (SPY)
+数据源：Yahoo Finance + SquawkFlow / dhawalc + algoxflow (SPY)
 EOF
 
 if [ "$HAS_DAILY" = "1" ]; then
