@@ -149,23 +149,47 @@ import sys, re
 text = sys.stdin.read()
 
 def grab(pattern, default="N/A"):
-    m = re.search(pattern, text, re.I)
+    m = re.search(pattern, text, re.I | re.M)
     return m.group(1).strip() if m else default
 
 as_of = grab(r"As of:\s*([0-9]{4}-[0-9]{2}-[0-9]{2})")
-net = grab(r"\*\*Net GEX:\*\*\s*\$?(-?[0-9.]+)B")
+
+# Net GEX 兼容多种写法: **Net GEX:** -$50.92B  /  net GEX is -$50.92B  /  -$50.92B
+net = grab(r"\*\*Net GEX:\*\*\s*(-?\$?-?[0-9.]+)B")
 if net == "N/A":
-    net = grab(r"net GEX is \$?(-?[0-9.]+)B")
+    net = grab(r"net GEX is\s*(-?\$?-?[0-9.]+)B")
+if net == "N/A":
+    net = grab(r"Net GEX[:\s]+(-?\$?-?[0-9.]+)B")
+# 清理 $ 和多余符号，只留数字和负号
+if net != "N/A":
+    net = re.sub(r"[^0-9.-]", "", net)
+    # 保证只有一个负号在开头
+    if net.count("-") > 1:
+        net = "-" + net.replace("-", "")
+    elif net.startswith("-"):
+        pass
+    elif "-" in net:
+        net = "-" + net.replace("-", "")
+
 flip = grab(r"\*\*Zero-gamma flip:\*\*\s*([0-9,]+)")
+if flip == "N/A":
+    flip = grab(r"zero-gamma flip[:\s]+([0-9,]+)")
 call = grab(r"\*\*Call wall:\*\*\s*([0-9,]+)")
+if call == "N/A":
+    call = grab(r"Call wall[:\s]+([0-9,]+)")
 put  = grab(r"\*\*Put wall:\*\*\s*([0-9,]+)")
+if put == "N/A":
+    put = grab(r"Put wall[:\s]+([0-9,]+)")
 
 # clean commas
 flip = flip.replace(",","") if flip != "N/A" else flip
 call = call.replace(",","") if call != "N/A" else call
 put  = put.replace(",","")  if put  != "N/A" else put
 
-regime = "negative" if (net != "N/A" and float(net) < 0) else ("positive" if net != "N/A" else "N/A")
+try:
+    regime = "negative" if (net != "N/A" and float(net) < 0) else ("positive" if net != "N/A" else "N/A")
+except:
+    regime = "N/A"
 
 print(f"SPX_REGIME={regime}")
 print(f"SPX_NET={net}")
